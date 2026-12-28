@@ -16,6 +16,7 @@ async function setup() {
     LOOMY_ACCOUNT_BASE: mock.url,
     LOOMY_MODEL_BASE: mock.url + '/api/v1',
     LOOMY_POINTS_URL: mock.url + '/points',
+    LOOMY_WORKSPACE_BASE: mock.url + '/api/workspace',
     LOOMY_GUI_PORT: '0',
     LOOMY_PROXY_PORT: '0',
     LOOMY_MODEL_CACHE_TTL: '300',
@@ -305,7 +306,7 @@ test('loomy_* tools: schemas, execute results and rendered text', async () => {
     }),
   })
   try {
-    assert.deepEqual(tools.map(t => t.name), ['loomy_status', 'loomy_models', 'loomy_quota', 'loomy_chat', 'loomy_bridge_health', 'loomy_login_help'])
+    assert.deepEqual(tools.map(t => t.name), ['loomy_status', 'loomy_models', 'loomy_quota', 'loomy_chat', 'loomy_checkin', 'loomy_bridge_health', 'loomy_login_help'])
     for (const t of tools) {
       assert.equal(typeof t.description, 'string')
       assert.equal(t.parameters.type, 'object')
@@ -339,7 +340,7 @@ test('loomy_* tools: schemas, execute results and rendered text', async () => {
     assert.equal(result.consoleUrl, 'http://127.0.0.1:6800/')
     let rendered = statusTool.output.render({}, result)
     assert.equal(rendered[0].type, 'text')
-    assert.match(rendered[0].text, /Loomy 模型桥 v1\.1\.1/)
+    assert.match(rendered[0].text, new RegExp('Loomy 模型桥 v' + PLUGIN_VERSION.replace(/\./g, '\\.')))
     assert.match(rendered[0].text, /登录状态：已登录/)
     assert.match(rendered[0].text, /13800138000/)
 
@@ -363,6 +364,16 @@ test('loomy_* tools: schemas, execute results and rendered text', async () => {
     rendered = quotaTool.output.render({}, result)
     assert.match(rendered[0].text, /余额：123\.5/)
     assert.match(rendered[0].text, /每日额度：20/)
+
+    const checkinTool = tools.find(t => t.name === 'loomy_checkin')
+    result = await checkinTool.execute({ force: true }, {})
+    assert.equal(result.ok, true)
+    assert.equal(result.status, 'claimed')
+    assert.equal(result.amount, 2000)
+    assert.equal(result.businessDate, mock.state.workspace.businessDate)
+    assert.equal(mock.state.workspace.checkinCalls, 1)
+    rendered = checkinTool.output.render({}, result)
+    assert.match(rendered[0].text, /签到成功.*2000/)
 
     const chatTool = tools.find(t => t.name === 'loomy_chat')
     result = await chatTool.execute({ prompt: 'hi', system: 'SYS', max_tokens: 50 }, {})

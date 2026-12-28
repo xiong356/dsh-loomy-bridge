@@ -12,7 +12,21 @@ function readBody(req) {
 
 export async function startMockLoomy() {
   const requests = []
-  const state = { session: 'sess_' + 'a'.repeat(40), pointsCalls: 0 }
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const state = {
+    session: 'sess_' + 'a'.repeat(40),
+    pointsCalls: 0,
+    workspace: {
+      businessDate: today,
+      status: 'available',
+      amount: 2000,
+      daily: 0,
+      permanent: 0,
+      summaryCalls: 0,
+      checkinCalls: 0,
+      claimFailures: 0,
+    },
+  }
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const raw = await readBody(req)
@@ -43,6 +57,39 @@ export async function startMockLoomy() {
       if (!authorized) return json(401, { error: { message: 'unauthorized' } })
       state.pointsCalls += 1
       return json(200, { code: '000000', data: { balance: 123.5, dailyBalance: 20, availableBalance: 100 } })
+    }
+    if (url.pathname === '/api/workspace/auth/points-summary') {
+      if (!req.headers.token) return json(401, { success: false, code: 'UNAUTHORIZED', message: 'unauthorized' })
+      state.workspace.summaryCalls += 1
+      const ws = state.workspace
+      return json(200, {
+        success: true,
+        data: {
+          permanent: ws.permanent,
+          daily: ws.daily,
+          dailyCheckIn: { status: ws.status, amount: ws.amount, businessDate: ws.businessDate, resetsAt: ws.businessDate + 'T16:00:00.000Z' },
+        },
+      })
+    }
+    if (url.pathname === '/api/workspace/points/daily-check-in') {
+      if (!req.headers.token) return json(401, { success: false, code: 'UNAUTHORIZED', message: 'unauthorized' })
+      const ws = state.workspace
+      ws.checkinCalls += 1
+      if (ws.claimFailures > 0) {
+        ws.claimFailures -= 1
+        return json(500, { success: false, code: 'INTERNAL_ERROR', message: 'mock checkin failure' })
+      }
+      if (req.headers.token !== state.session) return json(401, { success: false, code: 'UNAUTHORIZED', message: 'bad token' })
+      ws.status = 'claimed'
+      if (body?.businessDate) ws.businessDate = body.businessDate
+      ws.daily = (ws.daily || 0) + ws.amount
+      ws.lastCheckinBody = body
+      return json(200, {
+        success: true,
+        data: {
+          dailyCheckIn: { status: ws.status, amount: ws.amount, businessDate: ws.businessDate, resetsAt: ws.businessDate + 'T16:00:00.000Z' },
+        },
+      })
     }
     if (url.pathname === '/api/v1/chat/completions') {
       if (!authorized) return json(401, { error: { message: 'unauthorized' } })

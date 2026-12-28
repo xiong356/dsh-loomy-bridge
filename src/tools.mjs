@@ -12,6 +12,17 @@ function emptyParams() {
 }
 
 function formatStatus(info, view) {
+  const checkinStatus = String(view.checkinStatus || '')
+  let checkinText = '未登录'
+  if (checkinStatus === 'claimed' || checkinStatus === 'already') {
+    checkinText = `今日已签到${view.checkinDate ? `（${view.checkinDate}）` : ''}${view.checkinAmount != null ? `，奖励 ${view.checkinAmount} 积分` : ''}`
+  } else if (checkinStatus === 'inactive') {
+    checkinText = '今日暂不可签到'
+  } else if (checkinStatus === 'failed') {
+    checkinText = '今日签到失败（将在后台重试，也可在控制台手动重试）'
+  } else if (view.loggedIn) {
+    checkinText = '今日待检查'
+  }
   const lines = [
     `Loomy 模型桥 v${PLUGIN_VERSION}`,
     `登录状态：${view.loggedIn ? '已登录' : view.expired ? '会话已过期' : '未登录'}`,
@@ -19,6 +30,7 @@ function formatStatus(info, view) {
     `会话：${view.mask}`,
     `登录方式：${view.source || '-'}`,
     `会话过期：${view.expireAt ? new Date(view.expireAt * 1000).toLocaleString('zh-CN') : '-'}`,
+    `今日签到：${checkinText}`,
     `模型缓存：${info.modelCount} 个文本模型`,
     `控制台：${info.consoleUrl}`,
     `桥接地址：${info.bridgeUrl}/v1`,
@@ -53,8 +65,50 @@ function formatLoginHelp(info, value) {
   ].join('\n')
 }
 
-export function createLoomyTools({ bridge, config, getInfo }) {
+function formatCheckin(value) {
+  if (!value) return jsonText('Loomy 今日签到：无结果')
+  if (value.ok) {
+    if (value.status === 'claimed') {
+      return jsonText(`Loomy 每日签到成功：获得 ${value.amount ?? 0} 积分（${value.businessDate || '今天'}）`)
+    }
+    if (value.status === 'already') {
+      return jsonText(`Loomy 今日已签到（${value.businessDate || '今天'}），无需重复领取${value.amount != null ? `（今日奖励 ${value.amount} 积分）` : ''}`)
+    }
+    if (value.status === 'inactive') {
+      return jsonText(`Loomy 今日暂不可签到：${value.message || '账号不在活动范围内或活动未开放'}${value.businessDate ? `（${value.businessDate}）` : ''}`)
+    }
+    return jsonText(`Loomy 今日签到：${value.status || '已完成'}`)
+  }
+  return jsonText(`Loomy 签到失败：${value.error || value.code || '未知错误'}`)
+}
+
+function checkinOutput(result) {
+  const out = {
+    ok: Boolean(result?.ok),
+    status: String(result?.status ?? 'failed'),
+    claimed: Boolean(result?.claimed),
+    already: Boolean(result?.already),
+    amount: result?.amount ?? null,
+    businessDate: String(result?.businessDate ?? ''),
+    resetsAt: String(result?.resetsAt ?? ''),
+    daily: result?.daily ?? null,
+    permanent: result?.permanent ?? null,
+    checkedAt: result?.checkedAt ? String(result.checkedAt) : '',
+  }
+  for (const key of ['message', 'error', 'code']) {
+    if (result?.[key]) out[key] = String(result[key])
+  }
+  if (result?.authExpired) out.authExpired = true
+  if (result?.skipped) out.skipped = true
+  if (result?.cached) out.cached = true
+  return out
+}
+
+export function createLoomyTools({ bridge, config, getInfo, checkin }) {
   const info = () => getInfo()
+  const touch = () => {
+    try { checkin?.touch?.('request')?.catch?.(() => {}) } catch { /* ignore */ }
+  }
 
   /** @type {any[]} */
   const tools = [
@@ -78,17 +132,24 @@ export function createLoomyTools({ bridge, config, getInfo }) {
             consoleUrl: { type: 'string' },
             bridgeUrl: { type: 'string' },
             stateDir: { type: 'string' },
+            checkinStatus: { type: 'string' },
+            checkinDate: { type: 'string' },
+            checkinAmount: { oneOf: [{ type: 'number' }, { type: 'null' }] },
           },
           additionalProperties: false,
         },
         render: (_args, value) => jsonText(formatStatus(info(), {
           loggedIn: value.loggedIn, expired: value.expired, account: value.account, mask: value.sessionMask,
-          source: value.source, expireAt: value.expireAt,
+          source: value.source, expireAt: value.expireAt, checkinStatus: value.checkinStatus,
+          checkinDate: value.checkinDate, checkinAmount: value.checkinAmount,
         })),
       },
       async execute() {
+        touch()
         const view = bridge.authView()
         const current = info()
+        let checkinView
+        try { checkinView = checkin?.view?.() } catch { /* ignore */ }
         return {
           ok: true,
           pluginVersion: current.pluginVersion,
@@ -102,6 +163,9 @@ export function createLoomyTools({ bridge, config, getInfo }) {
           consoleUrl: current.consoleUrl,
           bridgeUrl: current.bridgeUrl,
           stateDir: current.stateDir,
+          checkinStatus: checkinView ? String(checkinView.status || 'idle') : '',
+          checkinDate: checkinView ? String(checkinView.businessDate || checkinView.date || '') : '',
+          checkinAmount: checkinView?.amount ?? null,
         }
       },
     },
@@ -141,6 +205,7 @@ export function createLoomyTools({ bridge, config, getInfo }) {
         render: (_args, value) => jsonText(value.ok ? formatModels(value.models) : `读取模型列表失败：${value.error}`),
       },
       async execute(args) {
+        touch()
         if (!bridge.sessionUsable()) {
           return { ok: false, loggedIn: false, total: 0, models: [], error: '尚未登录 Loomy，请使用 loomy_login_help 查看登录方式', code: 'AUTH' }
         }
@@ -186,6 +251,7 @@ export function createLoomyTools({ bridge, config, getInfo }) {
           : `查询积分失败：${value.error}`),
       },
       async execute(args) {
+        touch()
         if (!bridge.sessionUsable()) return { ok: false, error: '尚未登录 Loomy，请使用 loomy_login_help 查看登录方式', code: 'AUTH' }
         try {
           const data = await bridge.fetchPoints(args?.force === true)
@@ -244,6 +310,7 @@ export function createLoomyTools({ bridge, config, getInfo }) {
         },
       },
       async execute(args, exec) {
+        touch()
         const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : ''
         if (!prompt) return { ok: false, error: 'prompt 不能为空', code: 'BAD_REQUEST' }
         try {
@@ -277,6 +344,55 @@ export function createLoomyTools({ bridge, config, getInfo }) {
       },
     },
     {
+      name: 'loomy_checkin',
+      description: '检查并领取今日 Loomy 每日积分（北京时间自然日，幂等）。正常情况下无需调用：插件会在启动、每天 0 点后或首次请求时自动检查领取；force=true 时忽略今日缓存重新向服务器查询。',
+      parameters: {
+        type: 'object',
+        properties: { force: { type: 'boolean', description: '为 true 时忽略今日缓存，重新检查并领取' } },
+        additionalProperties: false,
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            ok: { type: 'boolean' },
+            status: { type: 'string' },
+            claimed: { type: 'boolean' },
+            already: { type: 'boolean' },
+            amount: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+            businessDate: { type: 'string' },
+            resetsAt: { type: 'string' },
+            daily: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+            permanent: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+            checkedAt: { type: 'string' },
+            message: { type: 'string' },
+            error: { type: 'string' },
+            code: { type: 'string' },
+            authExpired: { type: 'boolean' },
+            skipped: { type: 'boolean' },
+            cached: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
+        render: (_args, value) => formatCheckin(value),
+      },
+      async execute(args) {
+        const force = args?.force === true
+        try {
+          if (checkin && typeof checkin.run === 'function') {
+            return checkinOutput(await checkin.run({ force, source: 'tool' }))
+          }
+          return checkinOutput(await bridge.ensureDailyCheckin({ force }))
+        } catch (error) {
+          return checkinOutput({
+            ok: false, status: 'failed', claimed: false, already: false, amount: null,
+            businessDate: '', resetsAt: '', daily: null, permanent: null, checkedAt: '',
+            code: String(error?.code ?? 'ERROR'), error: String(error?.message ?? error),
+          })
+        }
+      },
+    },
+    {
       name: 'loomy_bridge_health',
       description: '检查 Loomy 插件自带的本地 OpenAI 兼容桥接服务（/health）与本地控制台是否在运行、是否已登录。',
       parameters: emptyParams(),
@@ -305,6 +421,7 @@ export function createLoomyTools({ bridge, config, getInfo }) {
         ].join('\n')),
       },
       async execute() {
+        touch()
         const current = info()
         const view = bridge.authView()
         let reachable = false

@@ -1,6 +1,6 @@
 {
   "name": "dsh-loomy-model-bridge",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
   "description": "Loomy 模型桥：把 Loomy 账号下的模型接入 DeepSeek Harness 模型选择器，并提供本地登录控制台、OpenAI 兼容桥接与 loomy_* 工具。",
   "keywords": [

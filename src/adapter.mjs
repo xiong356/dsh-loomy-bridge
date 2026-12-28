@@ -363,6 +363,7 @@ export function createLoomyAdapter(bridge, hooks = {}) {
   }
 
   async function* generate(options) {
+    try { hooks.onRequest?.() } catch { /* touch must never break a model call */ }
     const signal = options.signal
     const controller = new AbortController()
     const onAbort = () => controller.abort()
@@ -522,6 +523,7 @@ export function createLoomyAdapter(bridge, hooks = {}) {
       }
     },
     async listModels(provider) {
+      try { hooks.onRequest?.() } catch { /* touch must never break model listing */ }
       try {
         const models = await bridge.fetchModels(false)
         return bridge.textModels(models).map(m => modelInfo(provider, m))

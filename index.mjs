@@ -3,7 +3,7 @@
  *
  * Registers:
  *   1. an `loomy` provider route in the DSH model selector (LlmAdapter);
- *   2. six loomy_* tools in the DSH tool registry;
+ *   2. seven loomy_* tools in the DSH tool registry;
  *   3. a token-protected local console (default 127.0.0.1:6800) for login,
  *      model list, quota and chat testing;
  *   4. a local OpenAI-compatible bridge (default 127.0.0.1:7705).
@@ -14,6 +14,7 @@ import { LoomyBridge, getConfig, PROVIDER_ID, PLUGIN_VERSION } from './src/loomy
 import { createLoomyAdapter } from './src/adapter.mjs'
 import { createLoomyTools } from './src/tools.mjs'
 import { startBridgeServer, startConsoleServer } from './src/servers.mjs'
+import { DailyCheckinScheduler } from './src/checkin.mjs'
 
 export const name = 'loomy-bridge'
 export const inject = ['llm', 'tools']
@@ -38,6 +39,11 @@ export function apply(ctx, config) {
   let adapterDispose
   let consoleServer
   let bridgeServer
+  const checkin = new DailyCheckinScheduler({
+    bridge,
+    config: runtimeConfig,
+    log: console,
+  })
   const info = {
     pluginVersion: PLUGIN_VERSION,
     consoleUrl: '',
@@ -67,15 +73,23 @@ export function apply(ctx, config) {
   const onAuthChange = () => {
     try { bridge.clearCaches() } catch { /* ignore */ }
     notifyModels()
+    void checkin.onAuthChange().catch(() => {})
   }
   const onAuthExpired = () => {
     try { bridge.clearCaches() } catch { /* ignore */ }
     notifyModels()
   }
+  const onRequest = () => {
+    void checkin.touch('request').catch(() => {})
+  }
 
   // 1. LLM adapter
   try {
-    const adapter = createLoomyAdapter(bridge, { onSuccess: () => notifyModels(), onAuthExpired })
+    const adapter = createLoomyAdapter(bridge, {
+      onSuccess: () => { notifyModels(); onRequest() },
+      onAuthExpired,
+      onRequest,
+    })
     const registration = ctx.llm.registerAdapter([PROVIDER_ID], adapter)
     if (typeof registration === 'function') {
       adapterDispose = () => registration()
@@ -88,7 +102,7 @@ export function apply(ctx, config) {
 
   // 2. Tools
   try {
-    const tools = createLoomyTools({ bridge, config: runtimeConfig, getInfo })
+    const tools = createLoomyTools({ bridge, config: runtimeConfig, getInfo, checkin })
     for (const tool of tools) {
       try {
         const dispose = ctx.tools.register(tool)
@@ -104,11 +118,14 @@ export function apply(ctx, config) {
 
   // 3 + 4. Loopback servers (async, never throw into host startup)
   const boot = (async () => {
+    const checkinBoot = checkin.start().catch(error => {
+      warn('启动自动签到调度失败', error)
+    })
     try {
       bridgeServer = await startBridgeServer({
         bridge,
         config: runtimeConfig,
-        hooks: { onAuthExpired },
+        hooks: { onAuthExpired, onRequest },
       })
       info.bridgePort = bridgeServer.port
       info.bridgeUrl = bridgeServer.url
@@ -119,7 +136,8 @@ export function apply(ctx, config) {
       consoleServer = await startConsoleServer({
         bridge,
         config: runtimeConfig,
-        hooks: { onAuthChange },
+        hooks: { onAuthChange, onRequest },
+        checkin,
       })
       consoleServer.meta.bridgePort = info.bridgePort
       consoleServer.meta.consolePort = consoleServer.port
@@ -132,11 +150,12 @@ export function apply(ctx, config) {
     } catch (error) {
       warn('启动本地 Loomy 控制台失败', error)
     }
+    void checkinBoot
   })()
 
   // Expose a tiny handle for diagnostics/tests through the plugin context.
   try {
-    ctx.set?.('loomyBridgeInfo', { info, getConfig: () => runtimeConfig, boot })
+    ctx.set?.('loomyBridgeInfo', { info, getConfig: () => runtimeConfig, boot, checkin })
   } catch { /* optional */ }
 
   let cleanedUp = false
@@ -149,6 +168,7 @@ export function apply(ctx, config) {
     try { adapterDispose?.() } catch { /* ignore */ }
     try { consoleServer?.close() } catch { /* ignore */ }
     try { bridgeServer?.close() } catch { /* ignore */ }
+    try { checkin.stop() } catch { /* ignore */ }
   }
   try {
     // Cordis disposes plugin-owned effects when the fiber is reloaded or stopped.

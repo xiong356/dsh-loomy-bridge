@@ -50,14 +50,14 @@ const tools = createLoomyTools({
   bridge: fakeBridge(),
   config: { stateDir: '/tmp/loomy-test', bridgePort: 7705, consolePort: 6800 },
   getInfo: () => ({
-    pluginVersion: '1.1.1', consoleUrl: 'http://127.0.0.1:6800/', bridgeUrl: 'http://127.0.0.1:7705/v1',
+    pluginVersion: '1.2.0', consoleUrl: 'http://127.0.0.1:6800/', bridgeUrl: 'http://127.0.0.1:7705/v1',
     consolePort: 6800, bridgePort: 7705, modelCount: 0, stateDir: '/tmp/loomy-test',
   }),
 })
 
-test('all six loomy_* tools are defined with unique names and factories', () => {
+test('all seven loomy_* tools are defined with unique names and factories', () => {
   const names = tools.map(t => t.name)
-  assert.deepEqual(names, ['loomy_status', 'loomy_models', 'loomy_quota', 'loomy_chat', 'loomy_bridge_health', 'loomy_login_help'])
+  assert.deepEqual(names, ['loomy_status', 'loomy_models', 'loomy_quota', 'loomy_chat', 'loomy_checkin', 'loomy_bridge_health', 'loomy_login_help'])
   assert.equal(new Set(names).size, names.length)
   for (const tool of tools) {
     assert.equal(typeof tool.description, 'string')
@@ -78,8 +78,8 @@ test('input and output schemas stay inside the JSON Schema subset DSH accepts', 
   }
 })
 
-test('models/quota tools accept a boolean force flag and nothing is required', () => {
-  for (const name of ['loomy_models', 'loomy_quota']) {
+test('models/quota/checkin tools accept a boolean force flag and nothing is required', () => {
+  for (const name of ['loomy_models', 'loomy_quota', 'loomy_checkin']) {
     const tool = tools.find(t => t.name === name)
     assert.equal(tool.parameters.properties.force.type, 'boolean')
     assert.equal(tool.parameters.additionalProperties, false)
@@ -103,4 +103,13 @@ test('every tool renders a non-empty text block through its render(args, value)'
       assert.ok(b.text.length > 0)
     }
   }
+})
+
+test('loomy_checkin renders success, already-claimed and failure results', () => {
+  const checkin = tools.find(t => t.name === 'loomy_checkin')
+  const render = (value) => checkin.output.render({}, value, {}).map(b => b.text).join('\n')
+  assert.match(render({ ok: true, status: 'claimed', amount: 2000, businessDate: '2026-12-28' }), /签到成功.*2000/)
+  assert.match(render({ ok: true, status: 'already', amount: 2000, businessDate: '2026-12-28' }), /今日已签到/)
+  assert.match(render({ ok: false, error: 'session expired', code: 'AUTH' }), /签到失败.*session expired/)
+  assert.match(render({ ok: true, status: 'inactive', message: '不在活动范围' }), /暂不可签到/)
 })

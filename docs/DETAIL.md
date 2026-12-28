@@ -14,13 +14,14 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.mjs` | DSH host 插件入口：导出 `name`、`inject: ['llm','tools']`、`apply(ctx, config)`；注册适配器、6 个工具、启动两个本地服务、注册 dispose 清理 |
+| `index.mjs` | DSH host 插件入口：导出 `name`、`inject: ['llm','tools']`、`apply(ctx, config)`；注册适配器、7 个工具、启动两个本地服务与签到调度器、注册 dispose 清理 |
 | `cordis.patch.yml` | bundle patch：`insert` 一条 id 为 `loomy-bridge` 的插件项，name 指向 npm 包名 |
-| `src/loomy.mjs` | Loomy 客户端：账号签名、短信/会话登录、会话文件持久化、模型列表缓存、模型解析、网关请求头、聊天（流式/非流式）、积分、本机客户端会话导入 |
+| `src/loomy.mjs` | Loomy 客户端：账号签名、短信/会话登录、会话文件持久化、模型列表缓存、模型解析、网关请求头、聊天（流式/非流式）、积分、工作台每日签到、本机客户端会话导入 |
 | `src/adapter.mjs` | DSH `LlmAdapter` 鸭子类型实现：DSH 消息 → OpenAI 线格式、工具定义转换、用量归一化、SSE 解析、文本/思考/工具调用块事件流 |
 | `src/servers.mjs` | 控制台 HTTP 服务（静态页 + JSON API + SSE）和 OpenAI 兼容桥接服务 |
 | `src/console.html` | 中文单页控制台；服务端注入令牌、版本、提供商 ID |
-| `src/tools.mjs` | 6 个 `loomy_*` 工具定义（纯 JSON Schema 参数 + `execute` + `output.render`） |
+| `src/checkin.mjs` | `DailyCheckinScheduler`：启动 / 每天北京时间 0 点 / 次日首次请求触发签到，今日缓存、有限次指数退避重试、状态快照与 `checkin.json` 持久化 |
+| `src/tools.mjs` | 7 个 `loomy_*` 工具定义（纯 JSON Schema 参数 + `execute` + `output.render`） |
 | `locale/zh.json`、`locale/en.json` | DSH 插件页标题、描述、详情入口 |
 | `tests/` | `node --test` 测试：客户端、适配器、两个服务与工具、清单文件；全部基于本地 mock 网关 |
 
@@ -34,8 +35,9 @@
    - 用量转换遵守 DSH 约定：`inputTokens` 只统计未命中缓存的输入，`cacheReadTokens`、`reasoningTokens` 单列。
    - 登录/登出/成功调用后通过 `ctx.emit('llm/models-updated', 'loomy')` 通知模型目录刷新。
    - 每个 Loomy 请求都带 `User-Agent: deepseek-harness/<版本> (+https://github.com/deepseek-ai/deepseek-harness)` 归因头。
-2. **工具**：`ctx.tools.register(tool)` 注册 6 个工具，工具返回结构化对象，`output.render` 渲染为中文文本。`ctx.tools.register` 的返回值（函数或带 `dispose()` 的对象）在插件 dispose 时调用。
-3. **状态与清理**：`apply` 内所有注册动作都包在 try/catch 中，失败只记日志，不影响 DSH host 启动；`ctx.on('dispose', cleanup)` 关闭两个 HTTP 服务并释放注册。
+2. **工具**：`ctx.tools.register(tool)` 注册 7 个工具，工具返回结构化对象，`output.render` 渲染为中文文本。`ctx.tools.register` 的返回值（函数或带 `dispose()` 的对象）在插件 dispose 时调用。`loomy_status` / `loomy_models` / `loomy_quota` / `loomy_chat` / `loomy_bridge_health` 每次执行会顺带触发一次签到调度的「次日首次请求」检查；`loomy_checkin` 直接调用调度器。
+3. **签到触发**：`DailyCheckinScheduler` 在插件 `boot()` 中随启动检查一次；登录/导入成功后经 `hooks.onAuthChange` 立即检查；适配器 `listModels`/`generate` 与本地服务的每次请求经 `hooks.onRequest` 调用轻量 `touch()`，只有跨过北京时间自然日且今日未完成时才发请求；成功或失败后定时器排到下一个北京时间 0 点 + `LOOMY_CHECKIN_MIDNIGHT_DELAY_MS`。
+4. **状态与清理**：`apply` 内所有注册动作都包在 try/catch 中，失败只记日志，不影响 DSH host 启动；`ctx.on('dispose', cleanup)` 停止签到定时器、关闭两个 HTTP 服务并释放注册。
 
 ## 控制台 API（默认 6800）
 
@@ -44,6 +46,8 @@
 | 方法与路径 | 作用 |
 | --- | --- |
 | `GET /api/status` | 登录态、账号、掩码、来源、过期时间、模型缓存数、端口与状态目录 |
+| `GET /api/checkin` | 今日签到状态快照（`loggedIn, enabled, date, businessDate, status, claimed, already, amount, resetsAt, checkedAt, source, running, retrying, ...`） |
+| `POST /api/checkin` `{force?: boolean}` | 通过调度器检查/领取今日签到；`force: true` 忽略本地今日缓存重新查询服务器（控制台按钮总是传 `true`）；返回 `{ok, checkin, result}` |
 | `GET /api/models[?force=1]` | 全部模型（含生图标注、能力 flags、上下文长度） |
 | `GET /api/quota[?force=1]` | 余额、每日额度、可用额度与原始数据 |
 | `POST /api/sms/send` `{phone}` | 发送短信验证码 |
@@ -72,20 +76,32 @@
 | `loomy_models` | `force?: boolean` | 列出可用文本模型（过滤生图模型），带上下文与能力 flags |
 | `loomy_quota` | `force?: boolean` | 余额、每日额度、可用额度 |
 | `loomy_chat` | `prompt`（必填）、`model?`、`system?`、`max_tokens?` | 非流式对话，返回内容、思考、用量、消耗积分 |
+| `loomy_checkin` | `force?: boolean` | 检查并领取今日 Loomy 每日签到积分（幂等）；`force: true` 忽略今日缓存重新向服务器查询。正常无需调用，调度器会自动完成 |
 | `loomy_bridge_health` | 无 | 请求本地桥接 `/health`，报告运行状态与登录态 |
 | `loomy_login_help` | 无 | 返回带令牌的控制台链接与登录步骤 |
+
+### 每日签到协议与状态机
+
+- 工作台基址默认 `https://loomy.xunfei.cn/api/workspace`，可被 `LOOMY_WORKSPACE_BASE` 覆盖。
+- 查询：`GET /auth/points-summary`，请求头 `token: <session>`、`accept: application/json`、`content-type: application/json` 及 DSH 归因 UA。返回 `data.{permanent, daily, dailyCheckIn:{status, amount, businessDate, resetsAt}}`。
+- 领取：`POST /points/daily-check-in`，请求体 `{businessDate: 'YYYY-MM-DD'}`（按北京时间 `Asia/Shanghai` 计算），同样的 `token` 头。返回 `data.dailyCheckIn.status`；服务端幂等，重复调用保持 `claimed`。
+- 状态：`available` → 调领取接口；领取后确认 `claimed` 才算 `claimed`（`claimed: true`）；`claimed` → `already`（`already: true`，不再 POST）；`inactive` → 今日不可签到；未知状态或领取后未确认 → 失败但不自动重试（`CHECKIN_NOT_CLAIMED` / `INVALID_RESPONSE`）。
+- 鉴权失败（401/403 或业务码 `020002/100002`）标记 `authExpired`，不自动重试；网络错误、429、5xx 等按 `LOOMY_CHECKIN_RETRY_MS`（默认 60000 ms）起步做指数退避，单次上限 30 分钟，最多 `LOOMY_CHECKIN_RETRY_MAX`（默认 4）次。
+- `LOOMY_AUTO_CHECKIN=off`（或 `0/false/no`）只关闭自动调度与自动签到，`loomy_checkin` 工具与控制台「立即签到」仍可手动调用。
+- 结果写入 `checkin.json`：`{version:1, date, businessDate, sessionHash, status, claimed, already, amount, resetsAt, daily, permanent, checkedAt, source, ...}`；`sessionHash` 为 session 的 SHA-256 前 16 位，不落盘明文。
 
 ## 登录态与凭据
 
 - 默认状态目录 `%DSH_HOME%\loomy-bridge`（`DSH_HOME` 未设置时是 `~/.dsh`）。
 - `auth.json`：`{session, userid, phone, loginid, source, obtained_at, expire_at}`；`source` 为 `sms` / `manual` / `client`。文件以 0600 权限写入（Windows 上由 ACL 决定），日志与工具输出只展示掩码。
 - `sms.json`：发送验证码后的 `{phone, msgid, sent_at}`，验证成功即删除。
+- `checkin.json`：签到状态与结果元数据（见上），不含 session 明文；切换账号时 `sessionHash` 不匹配会重新签到。
 - 过期判断使用 `expire_at`（默认 14 天）与网关 `020002/100002/401/403` 错误码；网关返回鉴权失败时模型列表变为空并触发模型目录刷新，控制台提示重新登录。
 - Loomy 的 AkId/AkSecret 是桌面客户端公开内置值，可被环境变量覆盖；本插件不收集、不上传任何额外信息。
 
 ## 测试与验证
 
-`tests/mock-upstream.mjs` 启动本地 HTTP mock，模拟账号服务（发短信/校验）、`/api/v1/models`、`/api/v1/chat/completions`（流式含思考与工具调用、非流式）、积分接口，并记录收到的请求头与请求体。测试覆盖：
+`tests/mock-upstream.mjs` 启动本地 HTTP mock，模拟账号服务（发短信/校验）、`/api/v1/models`、`/api/v1/chat/completions`（流式含思考与工具调用、非流式）、积分接口、工作台签到接口（`/api/workspace/auth/points-summary`、`/api/workspace/points/daily-check-in`），并记录收到的请求头与请求体。测试覆盖：
 
 - 账号签名头与 9 行待签名串、归因 UA；
 - 短信登录 → 模型/过滤/解析 → 积分 → 对话 → 登出；手动与客户端目录导入；过期会话不发请求；
@@ -93,6 +109,7 @@
 - 控制台鉴权、跨源拒绝、全部 API、SSE 流、导入与登出；
 - 桥接健康检查、模型列表、非流式与流式转发、错误码、登出后的 401；
 - 工具参数、执行结果与渲染文本；
+- 每日签到：配置项与北京时间日期/午夜计算、签到/缓存/已签到/不活跃/鉴权失败结果、调度器启动签到、跨日首次请求补签、失败退避重试、鉴权失败不重试、`LOOMY_AUTO_CHECKIN=off` 开关、`checkin.json` 不泄漏 session、控制台 `/api/checkin` 接口。
 - 清单字段、locale JSON、icon SVG、入口导出与“不导入宿主内部模块”。
 
 真实 Loomy 网关的登录与对话属于联网冒烟测试，需要在 DSH 中安装并重启后由用户用本人账号在控制台完成，测试套件不访问外网。

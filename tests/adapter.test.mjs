@@ -15,6 +15,7 @@ async function setup() {
     LOOMY_ACCOUNT_BASE: mock.url,
     LOOMY_MODEL_BASE: mock.url + '/api/v1',
     LOOMY_POINTS_URL: mock.url + '/points',
+    LOOMY_WORKSPACE_BASE: mock.url + '/api/workspace',
     LOOMY_GUI_PORT: '0',
     LOOMY_PROXY_PORT: '0',
     LOOMY_MODEL_CACHE_TTL: '0',

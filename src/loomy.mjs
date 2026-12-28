@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const PLUGIN_VERSION = '1.1.1'
+export const PLUGIN_VERSION = '1.2.0'
 export const PROVIDER_ID = 'loomy'
 
 const DEFAULT_AK_ID = '2thryby66wxi53sk'
@@ -52,6 +52,7 @@ function intEnv(value, fallback) {
 export function getConfig(env = process.env) {
   const accountBase = stripSlash(env.LOOMY_ACCOUNT_BASE || 'https://account.xfinfr.com')
   const modelBase = stripSlash(env.LOOMY_MODEL_BASE || 'https://loomyad.xunfei.cn/api/v1')
+  const workspaceBase = stripSlash(env.LOOMY_WORKSPACE_BASE || 'https://loomy.xunfei.cn/api/workspace')
   const pointsUrls = []
   // The v1 endpoint carries both balance and availableBalance; v2 omits
   // availableBalance and is only kept as a fallback.
@@ -69,6 +70,7 @@ export function getConfig(env = process.env) {
   return {
     accountBase,
     modelBase,
+    workspaceBase,
     pointsUrls,
     stateDir,
     clientRoots,
@@ -84,7 +86,29 @@ export function getConfig(env = process.env) {
     bridgePort: intEnv(env.LOOMY_PROXY_PORT, 7705),
     timeoutMs: intEnv(env.LOOMY_TIMEOUT_MS, 300000),
     accountTimeoutMs: 30000,
+    autoCheckin: !/^(0|false|off|no)$/i.test(String(env.LOOMY_AUTO_CHECKIN ?? '').trim()),
+    checkinRetryMs: intEnv(env.LOOMY_CHECKIN_RETRY_MS, 60000),
+    checkinRetryMax: intEnv(env.LOOMY_CHECKIN_RETRY_MAX, 4),
+    checkinMidnightDelayMs: intEnv(env.LOOMY_CHECKIN_MIDNIGHT_DELAY_MS, 3000),
   }
+}
+
+/** Beijing (UTC+8) calendar day as YYYY-MM-DD. */
+export function beijingDate(date = new Date()) {
+  const d = date instanceof Date ? date : new Date(date)
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(d)
+  const pick = type => parts.find(p => p.type === type)?.value ?? ''
+  return `${pick('year')}-${pick('month')}-${pick('day')}`
+}
+
+/** Milliseconds from `now` until the next Beijing midnight (never negative). */
+export function msUntilNextBeijingMidnight(now = new Date()) {
+  const current = now instanceof Date ? now : new Date(now)
+  const shifted = new Date(current.getTime() + 8 * 3600 * 1000)
+  const next = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() + 1) - 8 * 3600 * 1000
+  return Math.max(0, next - current.getTime())
 }
 
 /* ------------------------------------------------------------------ */
@@ -190,7 +214,7 @@ function readJsonFileSync(file) {
   }
 }
 
-async function writeJsonPrivate(file, value) {
+export async function writeJsonPrivate(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   await fs.writeFile(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
@@ -235,6 +259,31 @@ function gatewayErrorFromBody(status, body, rawText) {
   if (authExpired) failureCode = 'AUTH'
   else if (status === 402) failureCode = 'QUOTA'
   else if (status === 429) failureCode = 'RATE_LIMIT'
+  else if (status === 408 || status === 504) failureCode = 'TIMEOUT'
+  else if (status >= 500) failureCode = 'SERVER'
+  return new LoomyError(message, { code: failureCode, authExpired, status })
+}
+
+function metricOrNull(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value)
+    if (Number.isFinite(n)) return n
+  }
+  return null
+}
+
+function workspaceErrorFromBody(status, body, rawText) {
+  const b = asRecord(body)
+  const nested = asRecord(b.data)
+  const code = String(b.code ?? b.errorCode ?? b.error_code ?? nested.code ?? '')
+  const upperCode = code.toUpperCase()
+  const message = errorMessageFromBody(body, rawText?.slice(0, 500) || `Loomy 签到接口返回 HTTP ${status}`)
+  const authExpired = status === 401 || status === 403 || isAuthExpiredCode(code)
+    || ['UNAUTHENTICATED', 'UNAUTHORIZED', 'TOKEN_EXPIRED', 'SESSION_EXPIRED', 'INVALID_TOKEN', 'AUTH'].includes(upperCode)
+  let failureCode = 'HTTP_' + status
+  if (authExpired) failureCode = 'AUTH'
+  else if (status === 429 || upperCode === 'RATE_LIMIT' || upperCode === 'TOO_MANY_REQUESTS') failureCode = 'RATE_LIMIT'
   else if (status === 408 || status === 504) failureCode = 'TIMEOUT'
   else if (status >= 500) failureCode = 'SERVER'
   return new LoomyError(message, { code: failureCode, authExpired, status })
@@ -290,6 +339,8 @@ export class LoomyBridge {
     this.modelCache = { at: 0, models: [] }
     this.modelInflight = null
     this.pointsCache = { at: 0, session: '', data: null }
+    this.checkinInflight = null
+    this.lastCheckin = null
   }
 
   /* ----- auth state ----- */
@@ -316,6 +367,7 @@ export class LoomyBridge {
   async saveAuth(auth) {
     await writeJsonPrivate(this.authPath, auth)
     this.auth = auth
+    this.lastCheckin = null
     this.clearCaches()
   }
 
@@ -326,6 +378,7 @@ export class LoomyBridge {
 
   async clearAuth() {
     this.auth = null
+    this.lastCheckin = null
     this.clearCaches()
     try { await fs.rm(this.authPath, { force: true }) } catch { /* ignore */ }
   }
@@ -577,6 +630,170 @@ export class LoomyBridge {
       balance: points?.balance ?? points?.availableBalance ?? points?.points ?? '-',
       daily: points?.dailyBalance ?? points?.daily ?? '-',
       available: points?.availableBalance ?? points?.balance ?? '-',
+    }
+  }
+
+  /* ----- daily check-in (workspace API) ----- */
+
+  workspaceUrl(pathname) {
+    if (/^https?:\/\//i.test(pathname)) return pathname
+    return this.config.workspaceBase + (pathname.startsWith('/') ? pathname : '/' + pathname)
+  }
+
+  workspaceHeaders(session) {
+    return {
+      token: session,
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...attributionHeaders(),
+    }
+  }
+
+  async workspaceRequest(method, pathname, { body, session, signal, timeoutMs = 30000 } = {}) {
+    const token = session ?? this.auth?.session
+    if (!token) throw new LoomyError('尚未登录 Loomy，请先打开本地 Loomy 控制台完成登录。', { code: 'AUTH', authExpired: true })
+    let res
+    try {
+      res = await fetch(this.workspaceUrl(pathname), {
+        method,
+        headers: this.workspaceHeaders(token),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: withTimeout(signal, timeoutMs),
+      })
+    } catch (error) {
+      throw transportError(error, signal)
+    }
+    const text = await res.text()
+    let json
+    try { json = text ? JSON.parse(text) : {} } catch {
+      throw new LoomyError(`Loomy 签到接口返回了无法解析的响应（HTTP ${res.status}）`, {
+        code: res.ok ? 'INVALID_RESPONSE' : 'HTTP_' + res.status, status: res.status,
+      })
+    }
+    const b = asRecord(json)
+    const code = String(b.code ?? '')
+    const explicitFailure = b.success === false || (b.success !== true && code !== '' && !['0', '000000', '200'].includes(code))
+    if (!res.ok || explicitFailure) throw workspaceErrorFromBody(res.status, json, text)
+    return json && typeof json === 'object' && 'data' in json ? json.data : json
+  }
+
+  async fetchPointsSummary({ session, signal } = {}) {
+    return this.workspaceRequest('GET', '/auth/points-summary', { session, signal })
+  }
+
+  async claimDailyCheckin(businessDate, { session, signal } = {}) {
+    const date = String(businessDate ?? '')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new LoomyError('签到日期格式不正确，需要 YYYY-MM-DD', { code: 'INVALID_ARGUMENT' })
+    return this.workspaceRequest('POST', '/points/daily-check-in', { session, signal, body: { businessDate: date } })
+  }
+
+  async _ensureDailyCheckin({ session, sessionHash, businessDate, checkedAt, signal }) {
+    let result
+    try {
+      const summary = asRecord(await this.fetchPointsSummary({ session, signal }))
+      const checkIn = asRecord(summary.dailyCheckIn)
+      const status = String(checkIn.status ?? '').toLowerCase()
+      const base = {
+        ok: true,
+        status,
+        claimed: false,
+        already: false,
+        amount: metricOrNull(checkIn.amount),
+        businessDate: String(checkIn.businessDate ?? businessDate),
+        resetsAt: String(checkIn.resetsAt ?? ''),
+        daily: metricOrNull(summary.daily),
+        permanent: metricOrNull(summary.permanent),
+        checkedAt,
+      }
+      if (status === 'claimed') {
+        result = { ...base, status: 'already', already: true }
+      } else if (status === 'available') {
+        const claimed = asRecord(await this.claimDailyCheckin(base.businessDate, { session, signal }))
+        const claimedIn = asRecord(claimed.dailyCheckIn)
+        const claimedStatus = String(claimedIn.status ?? '').toLowerCase()
+        const claimedBase = {
+          ...base,
+          amount: metricOrNull(claimedIn.amount) ?? base.amount,
+          businessDate: String(claimedIn.businessDate ?? base.businessDate),
+          resetsAt: String(claimedIn.resetsAt ?? base.resetsAt),
+        }
+        if (claimedStatus === 'claimed') {
+          result = { ...claimedBase, ok: true, status: 'claimed', claimed: true }
+        } else {
+          result = {
+            ...claimedBase,
+            ok: false,
+            status: claimedStatus || 'failed',
+            code: 'CHECKIN_NOT_CLAIMED',
+            error: `Loomy 签到接口未确认领取成功（status=${claimedStatus || 'unknown'}）`,
+          }
+        }
+      } else if (status === 'inactive') {
+        result = { ...base, ok: true, status: 'inactive', message: '今日暂不可签到（账号不在活动范围内或活动未开放）。' }
+      } else {
+        result = {
+          ...base,
+          ok: false,
+          status: status || 'failed',
+          code: 'INVALID_RESPONSE',
+          error: `Loomy 签到接口返回了未知状态：${status || '(empty)'}`,
+        }
+      }
+    } catch (error) {
+      result = {
+        ok: false,
+        status: 'failed',
+        claimed: false,
+        already: false,
+        amount: null,
+        businessDate,
+        resetsAt: '',
+        daily: null,
+        permanent: null,
+        checkedAt,
+        code: error?.code || 'UNKNOWN',
+        error: error?.message ?? String(error),
+        ...(error?.authExpired ? { authExpired: true } : {}),
+      }
+    }
+    if (this.auth?.session === session) this.lastCheckin = { date: businessDate, sessionHash, result }
+    return result
+  }
+
+  async ensureDailyCheckin({ force = false, now = new Date(), signal } = {}) {
+    const businessDate = beijingDate(now)
+    const checkedAt = new Date(now).toISOString()
+    if (!this.sessionUsable()) {
+      return {
+        ok: false,
+        status: 'skipped',
+        skipped: true,
+        claimed: false,
+        already: false,
+        amount: null,
+        businessDate,
+        resetsAt: '',
+        daily: null,
+        permanent: null,
+        checkedAt,
+        code: 'AUTH',
+        authExpired: true,
+        error: '尚未登录 Loomy，请先打开本地 Loomy 控制台完成登录。',
+      }
+    }
+    const session = this.auth.session
+    const sessionHash = createHash('sha256').update(session).digest('hex').slice(0, 16)
+    const prior = this.lastCheckin
+    if (!force && prior && prior.date === businessDate && prior.sessionHash === sessionHash && ['claimed', 'already', 'inactive'].includes(prior.result?.status)) {
+      return { ...prior.result, cached: true }
+    }
+    if (this.checkinInflight) return this.checkinInflight
+    const task = this._ensureDailyCheckin({ session, sessionHash, businessDate, checkedAt, signal })
+    this.checkinInflight = task
+    try {
+      return await task
+    } finally {
+      if (this.checkinInflight === task) this.checkinInflight = null
     }
   }
 

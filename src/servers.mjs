@@ -156,7 +156,7 @@ async function listenWithFallback(server, preferred) {
  * Console server. `hooks.onAuthChange(auth|null)` fires after every login,
  * import or logout so the plugin can notify DSH's model catalog.
  */
-export async function startConsoleServer({ bridge, config, hooks = {} }) {
+export async function startConsoleServer({ bridge, config, hooks = {}, checkin } = {}) {
   const token = randomBytes(24).toString('base64url')
   let port = 0
   const html = await loadConsoleHtml(token)
@@ -177,9 +177,28 @@ export async function startConsoleServer({ bridge, config, hooks = {} }) {
   const handleApi = async (req, res, url) => {
     const pathname = url.pathname
     const method = req.method ?? 'GET'
+    try { hooks.onRequest?.() } catch { /* touch must never break an API call */ }
 
     if (method === 'GET' && pathname === '/api/status') {
-      return sendJson(res, 200, { ok: true, ...status(), meta: { ...meta } })
+      return sendJson(res, 200, { ok: true, ...status(), meta: { ...meta }, checkin: checkin?.view?.() ?? null })
+    }
+
+    if (method === 'GET' && pathname === '/api/checkin') {
+      return sendJson(res, 200, { ok: true, checkin: checkin?.view?.() ?? null })
+    }
+
+    if (method === 'POST' && pathname === '/api/checkin') {
+      const body = await readJson(req).catch(() => ({}))
+      const force = body?.force === true
+      let result
+      if (checkin && typeof checkin.run === 'function') {
+        result = await checkin.run({ force, source: 'console' })
+      } else if (typeof bridge.ensureDailyCheckin === 'function') {
+        result = await bridge.ensureDailyCheckin({ force })
+      } else {
+        result = { ok: false, status: 'failed', code: 'UNAVAILABLE', error: '签到调度不可用' }
+      }
+      return sendJson(res, 200, { ok: true, checkin: checkin?.view?.() ?? null, result })
     }
 
     if (method === 'GET' && pathname === '/api/models') {
@@ -428,6 +447,7 @@ export async function startBridgeServer({ bridge, config, hooks = {} }) {
       if (!originAllowed(req)) {
         return sendJson(res, 403, { error: { message: '拒绝跨源请求（桥接服务只允许本机访问）', type: 'loomy_error', code: 'FORBIDDEN' } })
       }
+      try { hooks.onRequest?.() } catch { /* touch must never break a bridge request */ }
       if (method === 'GET' && (pathname === '/health' || pathname === '/healthz' || pathname === '/v1/health')) {
         const view = bridge.authView()
         return sendJson(res, 200, {

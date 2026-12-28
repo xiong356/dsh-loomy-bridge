@@ -24,7 +24,7 @@ test('package.json declares a DSH bundle with matching files and exports', async
   assert.equal(pkg.exports['./package.json'], './package.json')
   assert.ok(pkg.engines.node)
   assert.ok(pkg.engines.dsh)
-  for (const target of ['./index.mjs', './cordis.patch.yml', './icon.svg', './locale/zh.json', './locale/en.json', 'src/loomy.mjs', 'src/adapter.mjs', 'src/servers.mjs', 'src/tools.mjs', 'src/console.html']) {
+  for (const target of ['./index.mjs', './cordis.patch.yml', './icon.svg', './locale/zh.json', './locale/en.json', 'src/loomy.mjs', 'src/adapter.mjs', 'src/servers.mjs', 'src/tools.mjs', 'src/checkin.mjs', 'src/console.html']) {
     assert.equal(await exists(target), true, `missing ${target}`)
   }
   assert.equal(await exists(pkg.icon), true)
@@ -66,7 +66,7 @@ test('plugin entry exports name/inject/apply without opening sockets or importin
   assert.deepEqual(mod.inject, ['llm', 'tools'])
   assert.equal(typeof mod.apply, 'function')
   assert.equal(typeof mod.default.apply, 'function')
-  for (const file of ['index.mjs', 'src/loomy.mjs', 'src/adapter.mjs', 'src/servers.mjs', 'src/tools.mjs']) {
+  for (const file of ['index.mjs', 'src/loomy.mjs', 'src/adapter.mjs', 'src/servers.mjs', 'src/tools.mjs', 'src/checkin.mjs']) {
     const text = await read(file)
     // Only comments may mention @deepseek-ai; no runtime imports from the host.
     const imports = [...text.matchAll(/^\s*import\s+[^'"]*['"]([^'"]+)['"]/gm)].map(m => m[1])

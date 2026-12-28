@@ -104,6 +104,11 @@ export async function startMockLoomy() {
       const send = (value) => res.write(`data: ${JSON.stringify(value)}\n\n`)
       const lastUser = [...(body.messages || [])].reverse().find(m => m.role === 'user')
       const userText = typeof lastUser?.content === 'string' ? lastUser.content : ''
+      if (userText.includes('STREAMERROR')) {
+        send({ error: { message: 'mock busy', code: 'SERVER' } })
+        res.write('data: [DONE]\n\n')
+        return res.end()
+      }
       if (userText.includes('TOOLTEST')) {
         send({ choices: [{ delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '' } }] } }] })
         send({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{"city":' } }] } }] })

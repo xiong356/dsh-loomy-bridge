@@ -50,7 +50,7 @@ const tools = createLoomyTools({
   bridge: fakeBridge(),
   config: { stateDir: '/tmp/loomy-test', bridgePort: 7705, consolePort: 6800 },
   getInfo: () => ({
-    pluginVersion: '1.2.0', consoleUrl: 'http://127.0.0.1:6800/', bridgeUrl: 'http://127.0.0.1:7705/v1',
+    pluginVersion: '1.2.1', consoleUrl: 'http://127.0.0.1:6800/', bridgeUrl: 'http://127.0.0.1:7705/v1',
     consolePort: 6800, bridgePort: 7705, modelCount: 0, stateDir: '/tmp/loomy-test',
   }),
 })

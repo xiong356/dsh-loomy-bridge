@@ -298,18 +298,21 @@ function providerFailure(error) {
   if (authExpired) return { message, code: 'AUTH', status: 401 }
   const rateLimited = code === '429' || code === 'RATE_LIMIT' || String(error?.type ?? '') === 'rate_limit_error'
   if (rateLimited) return { message: `${message}（Loomy 上游限流）`, code: 'RATE_LIMIT', status: 429 }
-  return { message, code, status: undefined }
+  // DSH persists retry failures as lossless JSON session events: an explicit
+  // `status: undefined` property makes `llm/retry` non-serializable. Omit it.
+  return { message, code }
 }
 
 function toLoomyFailure(error, signal) {
   if (signal?.aborted || error?.code === 'ABORTED') return { message: 'Loomy 请求已取消', code: 'ABORTED' }
   if (error instanceof LoomyError) {
     const code = error.code || 'UNKNOWN'
-    return {
+    const failure = {
       message: code === 'RATE_LIMIT' ? `${error.message}（Loomy 上游限流，请稍候重试）` : error.message,
       code,
-      ...(error.status !== undefined ? { status: error.status } : {}),
     }
+    if (Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) failure.status = error.status
+    return failure
   }
   const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(error.code) ? error.code : undefined
   return { message: String(error?.message ?? error ?? 'Loomy 请求失败'), code: code || (signal?.aborted ? 'ABORTED' : 'TRANSPORT') }

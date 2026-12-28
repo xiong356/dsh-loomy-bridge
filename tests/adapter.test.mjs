@@ -192,3 +192,25 @@ test('adapter maps logged-out state to an AUTH finish and fires onAuthExpired', 
     await cleanup()
   }
 })
+
+test('adapter stream error failures stay lossless JSON for DSH retry events', async () => {
+  const { mock, bridge, cleanup } = await setup()
+  try {
+    await login(bridge, mock)
+    const adapter = createLoomyAdapter(bridge)
+    const chunks = await collect(adapter.stream({
+      provider: 'loomy',
+      model: 'deepseek-v3',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'STREAMERROR' }] }],
+    }))
+    const finish = chunks.at(-1)
+    assert.equal(finish.type, 'finish')
+    assert.equal(finish.reason.kind, 'error')
+    assert.deepEqual(finish.reason.failure, { message: 'mock busy', code: 'SERVER' })
+    assert.ok(!Object.hasOwn(finish.reason.failure, 'status'))
+    // DSH's llm-retry event logger deep-compares after a strict JSON round-trip.
+    assert.deepEqual(JSON.parse(JSON.stringify(chunks)), chunks)
+  } finally {
+    await cleanup()
+  }
+})

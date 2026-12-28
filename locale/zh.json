@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Loomy 模型桥",
+    "description": "把 Loomy 账号下的模型接入 DeepSeek Harness 模型选择器，并提供本地登录控制台、OpenAI 兼容桥接与 loomy_* 工具。",
+    "detail": "docs/DETAIL.md"
+  }
+}

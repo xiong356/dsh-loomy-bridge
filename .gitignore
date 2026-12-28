@@ -1,0 +1,15 @@
+# Local Loomy login state (normally stored outside the plugin directory)
+auth.json
+sms.json
+
+# Local diagnostics / verification scratch files
+.*-tmp.mjs
+.import-tmp.mjs
+
+# Dependencies, logs, editor and OS files
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

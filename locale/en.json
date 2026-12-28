@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Loomy Model Bridge",
+    "description": "Bring Loomy models into the DeepSeek Harness model selector, with a local login console, an OpenAI-compatible bridge and loomy_* tools.",
+    "detail": "docs/DETAIL.md"
+  }
+}

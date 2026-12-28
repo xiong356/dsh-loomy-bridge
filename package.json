@@ -1,0 +1,54 @@
+{
+  "name": "dsh-loomy-model-bridge",
+  "version": "1.1.1",
+  "type": "module",
+  "description": "Loomy 模型桥：把 Loomy 账号下的模型接入 DeepSeek Harness 模型选择器，并提供本地登录控制台、OpenAI 兼容桥接与 loomy_* 工具。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "loomy",
+    "openai-compatible",
+    "model-bridge"
+  ],
+  "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.mjs",
+    "src",
+    "locale",
+    "docs",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiong356/dsh-loomy-bridge.git"
+  },
+  "homepage": "https://github.com/xiong356/dsh-loomy-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/xiong356/dsh-loomy-bridge/issues"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+  },
+  "icon": "./icon.svg"
+}

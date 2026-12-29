@@ -518,11 +518,17 @@ export function createLoomyAdapter(bridge, hooks = {}) {
       // rate window is full. DSH's default backoff (500ms..10s, 5 retries)
       // finishes inside ~17s and never outlasts that window, so retry more
       // patiently: roughly 5s, 10s, 20s, 20s, 20s (~75s total).
+      // DSH consumes this return value as an ALREADY-RESOLVED policy (no
+      // flattening of a nested `backoff` object): the backoff fields must be
+      // top-level, otherwise the computed retry delay is NaN and logging the
+      // `llm/retry` session event fails with a non-JSON-serializable error.
       return {
         mode: 'normal',
         maxRetries: 5,
         retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
-        backoff: { initialDelayMs: 5000, maxDelayMs: 20000, jitterRatio: 0.2 },
+        initialDelayMs: 5000,
+        maxDelayMs: 20000,
+        jitterRatio: 0.2,
       }
     },
     async listModels(provider) {

@@ -96,8 +96,22 @@ test('adapter exposes provider info, model list, resolution and prepareCall', as
     assert.equal(retry.mode, 'normal')
     assert.equal(retry.maxRetries, 5)
     assert.ok(retry.retryableCodes.includes('RATE_LIMIT'))
-    assert.equal(retry.backoff.initialDelayMs, 5000)
-    assert.equal(retry.backoff.maxDelayMs, 20000)
+    // DSH treats the return value as an already-resolved policy and reads the
+    // backoff fields from the top level.
+    assert.deepEqual(Object.keys(retry).sort(), ['initialDelayMs', 'jitterRatio', 'maxDelayMs', 'maxRetries', 'mode', 'retryableCodes'])
+    assert.equal(retry.initialDelayMs, 5000)
+    assert.equal(retry.maxDelayMs, 20000)
+    assert.equal(retry.jitterRatio, 0.2)
+    // Reproduce DSH's normal-mode delay computation with the policy consumed
+    // as-is; the llm/retry event payload must stay finite and JSON-clean.
+    for (let attempt = 1; attempt <= retry.maxRetries; attempt++) {
+      const localDelay = Math.min(retry.initialDelayMs * 2 ** (attempt - 1), retry.maxDelayMs)
+      const jitter = 1 - retry.jitterRatio + 2 * retry.jitterRatio * Math.random()
+      const delayMs = Math.round(localDelay * jitter)
+      assert.ok(Number.isSafeInteger(delayMs) && delayMs > 0)
+      const eventData = { retryId: 'r', turn: 1, step: 1, provider: 'loomy', mode: 'normal', policyKey: 'k', retry: attempt, maxRetries: retry.maxRetries, delayMs, failure: { message: 'mock busy', code: 'RATE_LIMIT', status: 429 } }
+      assert.deepEqual(JSON.parse(JSON.stringify(eventData)), eventData)
+    }
     // logged out → empty catalog, no throw
     assert.deepEqual(await adapter.listModels('loomy'), [])
     await login(bridge, mock)

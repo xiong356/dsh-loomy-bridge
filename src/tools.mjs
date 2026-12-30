@@ -49,20 +49,31 @@ function formatModels(models) {
 }
 
 function formatLoginHelp(info, value) {
-  return [
-    'Loomy 尚未登录（或会话已过期）。请让用户在浏览器中打开下面的本地 Loomy 控制台链接完成登录：',
+  const loggedIn = Boolean(value?.loggedIn)
+  const lines = [
+    loggedIn
+      ? 'Loomy 当前已登录，可直接在 DSH 模型选择器中使用 Loomy 模型。'
+      : 'Loomy 尚未登录（或会话已过期）。请在运行 DSH 的这台电脑的浏览器中打开下面的本地控制台地址完成登录：',
     '',
-    `控制台地址：${info.consoleUrl}`,
+    `控制台地址：${info.consoleUrl || value?.consoleUrl || '-'}`,
+    '（在运行 DSH 的这台电脑的浏览器里直接打开根地址即可；控制台随 DSH 启停，仅本机可访问。）',
     '',
-    '步骤：',
-    '1. 在控制台「短信登录」中输入 11 位手机号并获取验证码，填写验证码后登录；',
-    '2. 或者把 Loomy 客户端的 session 粘贴到「导入 Session」；',
-    '3. 也可以点击「从本机客户端导入」自动查找本机 Loomy 客户端的登录态；',
-    '4. 登录成功后回到 DSH 的模型选择器，选择 Loomy 提供商下的模型即可使用。',
-    '',
-    '如果链接里的令牌失效（插件重启会生成新令牌），请向助手索取最新链接，不要手动执行 Python 脚本。',
+  ]
+  if (!loggedIn) {
+    lines.push(
+      '步骤：',
+      '1. 在控制台「短信登录」中输入 11 位手机号并获取验证码，填写验证码后登录；',
+      '2. 或者把 Loomy 客户端的 session 粘贴到「导入 Session」；',
+      '3. 也可以点击「从本机客户端导入」自动查找本机 Loomy 客户端的登录态；',
+      '4. 登录成功后回到 DSH 的模型选择器，选择 Loomy 提供商下的模型即可使用。',
+      '',
+    )
+  }
+  lines.push(
+    '说明：控制台页面已内置本次启动的访问令牌，直接在浏览器打开上面的地址即可，无需手动在 URL 里拼接 token（令牌每次插件重启都会变化，刷新页面会自动拿到新令牌）。',
     `状态文件目录：${info.stateDir}`,
-  ].join('\n')
+  )
+  return lines.join('\n')
 }
 
 function formatCheckin(value) {

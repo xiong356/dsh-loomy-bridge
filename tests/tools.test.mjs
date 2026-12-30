@@ -113,3 +113,18 @@ test('loomy_checkin renders success, already-claimed and failure results', () =>
   assert.match(render({ ok: false, error: 'session expired', code: 'AUTH' }), /签到失败.*session expired/)
   assert.match(render({ ok: true, status: 'inactive', message: '不在活动范围' }), /暂不可签到/)
 })
+
+test('loomy_login_help renders the console root URL and reflects login state', () => {
+  const help = tools.find(t => t.name === 'loomy_login_help')
+  const render = (value) => help.output.render({}, value, {}).map(b => b.text).join('\n')
+  const loggedOut = render({ ok: true, consoleUrl: 'http://127.0.0.1:6800/', loggedIn: false })
+  assert.match(loggedOut, /尚未登录/)
+  assert.match(loggedOut, /控制台地址：http:\/\/127\.0\.0\.1:6800\//)
+  assert.doesNotMatch(loggedOut, /token=/)
+  assert.match(loggedOut, /无需手动在 URL 里拼接 token/)
+  assert.match(loggedOut, /短信登录/)
+  const loggedIn = render({ ok: true, consoleUrl: 'http://127.0.0.1:6800/', loggedIn: true })
+  assert.match(loggedIn, /当前已登录/)
+  assert.doesNotMatch(loggedIn, /尚未登录/)
+  assert.doesNotMatch(loggedIn, /步骤：/)
+})

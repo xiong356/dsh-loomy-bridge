@@ -41,6 +41,8 @@
 
 ## 控制台 API（默认 6800）
 
+控制台随插件进程启动，默认监听 `127.0.0.1:6800`（`LOOMY_GUI_PORT` 可改起始端口，被占用时自动顺延最多 40 个端口），只允许本机访问；实际地址见 `loomy_status` / `loomy_login_help` 返回的 `consoleUrl`。在运行 DSH 的这台电脑的浏览器里直接打开 `http://127.0.0.1:<端口>/` 即可，服务端会把当次启动的随机令牌注入页面（`__LOOMY_TOKEN__` 占位符替换），不需要手动在 URL 上加 token。控制台地址与 OpenAI 兼容桥接地址（默认 7705）是两个不同服务，不要混淆。
+
 除静态页 `GET /` 外，所有 `/api/*` 都需要 `Authorization: Bearer <页面令牌>` 或 `?token=<令牌>`；浏览器请求若带 `Origin` 头，仅允许 `127.0.0.1` / `localhost` / `::1`。
 
 | 方法与路径 | 作用 |
@@ -78,7 +80,7 @@
 | `loomy_chat` | `prompt`（必填）、`model?`、`system?`、`max_tokens?` | 非流式对话，返回内容、思考、用量、消耗积分 |
 | `loomy_checkin` | `force?: boolean` | 检查并领取今日 Loomy 每日签到积分（幂等）；`force: true` 忽略今日缓存重新向服务器查询。正常无需调用，调度器会自动完成 |
 | `loomy_bridge_health` | 无 | 请求本地桥接 `/health`，报告运行状态与登录态 |
-| `loomy_login_help` | 无 | 返回带令牌的控制台链接与登录步骤 |
+| `loomy_login_help` | 无 | 返回本地控制台地址（根地址，不含 token）与登录步骤；已登录时说明可直接使用 |
 
 ### 每日签到协议与状态机
 

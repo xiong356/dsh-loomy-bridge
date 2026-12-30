@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const PLUGIN_VERSION = '1.2.2'
+export const PLUGIN_VERSION = '1.2.3'
 export const PROVIDER_ID = 'loomy'
 
 const DEFAULT_AK_ID = '2thryby66wxi53sk'
